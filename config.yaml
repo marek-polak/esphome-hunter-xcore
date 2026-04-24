@@ -1,0 +1,22 @@
+# ESPHome Secrets Configuration
+# Copy this file and rename it to secrets.yaml
+# Fill in your actual values
+
+# API Encryption Key (generate with: esphome dashboard)
+api_encryption_key: "your_api_encryption_key"
+
+# MQTT Configuration
+mqtt_broker: "192.168.1.100"
+mqtt_username: "homeassistant"
+mqtt_password: "your_mqtt_password"
+
+# WiFi Configuration (optional)
+wifi_ssid: "YourWiFiNetwork"
+wifi_password: "your_wifi_password"
+
+# Web Server Authentication (optional)
+web_username: "admin"
+web_password: "your-web-password"
+
+# Hunter X-Core Configuration
+zone_count: 8 # Number of zones to expose (1-8)

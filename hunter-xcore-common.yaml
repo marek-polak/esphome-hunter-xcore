@@ -1,0 +1,463 @@
+# ============================================================================
+# HUNTER X-CORE COMMON CONFIGURATION
+# ============================================================================
+# This file contains the common configuration shared between ESP8266 and ESP32
+# Platform-specific files should import this as a package
+
+# ============================================================================
+# GLOBAL HELPER FUNCTIONS
+# ============================================================================
+globals:
+  # Zone start notification callback
+  - id: notify_zone_start
+    type: void(*)(int, int)
+    initial_value: |-
+      [](int zone, int time) {
+        ESP_LOGI("app", "Zone %d started for %d minutes", zone, time);
+        id(zone_status).publish_state("Zone " + to_string(zone) + " started for " + to_string(time) + " minutes");
+        id(last_zone_action).publish_state("start_zone_" + to_string(zone) + "_" + to_string(time) + "min");
+      }
+
+  # Zone stop notification callback
+  - id: notify_zone_stop
+    type: void(*)(int)
+    initial_value: |-
+      [](int zone) {
+        ESP_LOGI("app", "Zone %d stopped", zone);
+        id(zone_status).publish_state("Zone " + to_string(zone) + " stopped");
+        id(last_zone_action).publish_state("stop_zone_" + to_string(zone));
+      }
+
+  # Program start notification callback
+  - id: notify_program_start
+    type: void(*)(int)
+    initial_value: |-
+      [](int program) {
+        ESP_LOGI("app", "Program %d started", program);
+        id(zone_status).publish_state("Program " + to_string(program) + " started");
+        id(last_zone_action).publish_state("start_program_" + to_string(program));
+      }
+
+  # Zone state tracking for native switches
+  - id: zone_states
+    type: std::array<bool, 9> # zones 1-8, index 0 unused
+    initial_value: |-
+      std::array<bool, 9>{false, false, false, false, false, false, false, false, false}
+
+  # Active zone tracking
+  - id: active_zone
+    type: int
+    initial_value: "0"
+
+  # Remaining time tracking
+  - id: remaining_time_seconds
+    type: int
+    initial_value: "0"
+
+  # Global action to start a zone, handling stopping the previous active zone
+  - id: action_start_zone
+    type: void(*)(int, int)
+    initial_value: |-
+      [](int zone, int time) {
+        // If another zone is active, stop it first
+        if (id(active_zone) > 0 && id(active_zone) != zone) {
+          int old_zone = id(active_zone);
+          ESP_LOGI("app", "Auto-stopping active zone %d before starting zone %d", old_zone, zone);
+          id(hunter_roam_instance).stop_zone(old_zone);
+          id(notify_zone_stop)(old_zone);
+          if (old_zone >= 1 && old_zone <= 8) {
+            id(zone_states)[old_zone] = false;
+          }
+        }
+        
+        id(hunter_roam_instance).start_zone(zone, time);
+        id(notify_zone_start)(zone, time);
+        id(remaining_time_seconds) = time * 60;
+        
+        if (zone >= 1 && zone <= 8) {
+          id(zone_states)[zone] = true;
+          id(active_zone) = zone;
+        }
+      }
+
+  # Global action to stop a zone
+  - id: action_stop_zone
+    type: void(*)(int)
+    initial_value: |-
+      [](int zone) {
+        id(hunter_roam_instance).stop_zone(zone);
+        id(notify_zone_stop)(zone);
+        id(remaining_time_seconds) = 0;
+        
+        if (zone >= 1 && zone <= 8) {
+          id(zone_states)[zone] = false;
+          if (id(active_zone) == zone) {
+            id(active_zone) = 0;
+          }
+        }
+      }
+
+# ============================================================================
+# EXTERNAL COMPONENTS
+# ============================================================================
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [hunter_roam, mqtt_zone_control]
+
+# Hunter X-Core protocol component
+hunter_roam:
+  id: hunter_roam_instance
+  pin:
+    number: ${data_pin}
+    mode: OUTPUT
+
+# MQTT zone control component (for external integrations only)
+mqtt_zone_control:
+  id: zone_controller
+  mqtt_client_id: mqtt_client
+  zone_count: ${zone_count}
+
+# ============================================================================
+# COMPONENT INITIALIZATION
+# ============================================================================
+esphome:
+  on_boot:
+    priority: 800
+    then:
+      - lambda: |-
+          // Hide unconfigured zones from Home Assistant dynamically
+          if (${zone_count} < 8) id(zone_8).set_internal(true);
+          if (${zone_count} < 7) id(zone_7).set_internal(true);
+          if (${zone_count} < 6) id(zone_6).set_internal(true);
+          if (${zone_count} < 5) id(zone_5).set_internal(true);
+          if (${zone_count} < 4) id(zone_4).set_internal(true);
+          if (${zone_count} < 3) id(zone_3).set_internal(true);
+          if (${zone_count} < 2) id(zone_2).set_internal(true);
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          if (id(active_zone) > 0 && id(remaining_time_seconds) > 0) {
+            id(remaining_time_seconds) -= 1;
+            // Stop the zone when time runs out natively 
+            if (id(remaining_time_seconds) <= 0) {
+              ESP_LOGI("app", "Timer expired for zone %d", id(active_zone));
+              id(action_stop_zone)(id(active_zone));
+            }
+            // Publish the sensor value while running or when it hits 0
+            id(zone_time_remaining).publish_state(id(remaining_time_seconds));
+          }
+
+  - interval: 1s
+    startup_delay: 2s
+    then:
+      - lambda: |-
+          // Set up callbacks for the zone controller (one time setup)
+          static bool callbacks_set = false;
+          if (!callbacks_set) {
+            // Set the zone count on the MQTT component
+            id(zone_controller).set_zone_count(${zone_count});
+            
+            id(zone_controller).set_start_zone_callback([](int z, int t) {
+              id(action_start_zone)(z, t);
+            });
+            id(zone_controller).set_stop_zone_callback([](int z) {
+              id(action_stop_zone)(z);
+            });
+            id(zone_controller).set_start_program_callback([](int p) {
+              id(hunter_roam_instance)->start_program(p);
+              id(notify_program_start)(p);
+            });
+            callbacks_set = true;
+            ESP_LOGI("main", "MQTT Zone Control callbacks configured for %d zones", ${zone_count});
+          }
+
+# ============================================================================
+# NETWORK CONNECTIVITY
+# ============================================================================
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "HunterXCoreAP"
+
+captive_portal:
+
+# ============================================================================
+# CORE INTEGRATIONS
+# ============================================================================
+ota:
+  platform: esphome
+  password: !secret ota_password
+
+api:
+  # encryption:
+  #   key: !secret api_encryption_key
+  services:
+    - service: start_zone
+      variables:
+        zone: int
+        time: int
+      then:
+        - lambda: |-
+            id(action_start_zone)(zone, time);
+
+    - service: stop_zone
+      variables:
+        zone: int
+      then:
+        - lambda: |-
+            id(action_stop_zone)(zone);
+
+    - service: start_program
+      variables:
+        program: int
+      then:
+        - lambda: |-
+            id(hunter_roam_instance)->start_program(program);
+            id(notify_program_start)(program);
+
+logger:
+  level: INFO
+
+mqtt:
+  id: mqtt_client
+  broker: ${mqtt_broker}
+  username: ${mqtt_username}
+  password: ${mqtt_password}
+  discovery: false
+
+# ============================================================================
+# ZONE SWITCHES (ESPHome Native)
+# ============================================================================
+switch:
+  # Dynamically create zone switches based on zone_count
+  - platform: template
+    name: "Zone 1"
+    id: zone_1
+    lambda: |-
+      return ${zone_count} >= 1 ? id(zone_states)[1] : false;
+    optimistic: true
+    on_turn_on:
+      - lambda: |-
+          if (${zone_count} >= 1) {
+            int time = id(default_watering_time).state;
+            id(action_start_zone)(1, time);
+          }
+    on_turn_off:
+      - lambda: |-
+          if (${zone_count} >= 1) {
+            id(action_stop_zone)(1);
+          }
+    restore_mode: RESTORE_DEFAULT_OFF
+    icon: mdi:sprinkler
+
+  - platform: template
+    name: "Zone 2"
+    id: zone_2
+    lambda: |-
+      return ${zone_count} >= 2 ? id(zone_states)[2] : false;
+    optimistic: true
+    on_turn_on:
+      - lambda: |-
+          if (${zone_count} >= 2) {
+            int time = id(default_watering_time).state;
+            id(action_start_zone)(2, time);
+          }
+    on_turn_off:
+      - lambda: |-
+          if (${zone_count} >= 2) {
+            id(action_stop_zone)(2);
+          }
+    restore_mode: RESTORE_DEFAULT_OFF
+    icon: mdi:sprinkler
+
+  - platform: template
+    name: "Zone 3"
+    id: zone_3
+    lambda: |-
+      return ${zone_count} >= 3 ? id(zone_states)[3] : false;
+    optimistic: true
+    on_turn_on:
+      - lambda: |-
+          if (${zone_count} >= 3) {
+            int time = id(default_watering_time).state;
+            id(action_start_zone)(3, time);
+          }
+    on_turn_off:
+      - lambda: |-
+          if (${zone_count} >= 3) {
+            id(action_stop_zone)(3);
+          }
+    restore_mode: RESTORE_DEFAULT_OFF
+    icon: mdi:sprinkler
+
+  - platform: template
+    name: "Zone 4"
+    id: zone_4
+    lambda: |-
+      return ${zone_count} >= 4 ? id(zone_states)[4] : false;
+    optimistic: true
+    on_turn_on:
+      - lambda: |-
+          if (${zone_count} >= 4) {
+            int time = id(default_watering_time).state;
+            id(action_start_zone)(4, time);
+          }
+    on_turn_off:
+      - lambda: |-
+          if (${zone_count} >= 4) {
+            id(action_stop_zone)(4);
+          }
+    restore_mode: RESTORE_DEFAULT_OFF
+    icon: mdi:sprinkler
+
+  - platform: template
+    name: "Zone 5"
+    id: zone_5
+    lambda: |-
+      return ${zone_count} >= 5 ? id(zone_states)[5] : false;
+    optimistic: true
+    on_turn_on:
+      - lambda: |-
+          if (${zone_count} >= 5) {
+            int time = id(default_watering_time).state;
+            id(action_start_zone)(5, time);
+          }
+    on_turn_off:
+      - lambda: |-
+          if (${zone_count} >= 5) {
+            id(action_stop_zone)(5);
+          }
+    restore_mode: RESTORE_DEFAULT_OFF
+    icon: mdi:sprinkler
+
+  - platform: template
+    name: "Zone 6"
+    id: zone_6
+    lambda: |-
+      return ${zone_count} >= 6 ? id(zone_states)[6] : false;
+    optimistic: true
+    on_turn_on:
+      - lambda: |-
+          if (${zone_count} >= 6) {
+            int time = id(default_watering_time).state;
+            id(action_start_zone)(6, time);
+          }
+    on_turn_off:
+      - lambda: |-
+          if (${zone_count} >= 6) {
+            id(action_stop_zone)(6);
+          }
+    restore_mode: RESTORE_DEFAULT_OFF
+    icon: mdi:sprinkler
+
+  - platform: template
+    name: "Zone 7"
+    id: zone_7
+    lambda: |-
+      return ${zone_count} >= 7 ? id(zone_states)[7] : false;
+    optimistic: true
+    on_turn_on:
+      - lambda: |-
+          if (${zone_count} >= 7) {
+            int time = id(default_watering_time).state;
+            id(action_start_zone)(7, time);
+          }
+    on_turn_off:
+      - lambda: |-
+          if (${zone_count} >= 7) {
+            id(action_stop_zone)(7);
+          }
+    restore_mode: RESTORE_DEFAULT_OFF
+    icon: mdi:sprinkler
+
+  - platform: template
+    name: "Zone 8"
+    id: zone_8
+    lambda: |-
+      return ${zone_count} >= 8 ? id(zone_states)[8] : false;
+    optimistic: true
+    on_turn_on:
+      - lambda: |-
+          if (${zone_count} >= 8) {
+            int time = id(default_watering_time).state;
+            id(action_start_zone)(8, time);
+          }
+    on_turn_off:
+      - lambda: |-
+          if (${zone_count} >= 8) {
+            id(action_stop_zone)(8);
+          }
+    restore_mode: RESTORE_DEFAULT_OFF
+    icon: mdi:sprinkler
+
+# ============================================================================
+# STATUS SENSORS
+# ============================================================================
+sensor:
+  - platform: template
+    name: "Zone Time Remaining"
+    id: zone_time_remaining
+    icon: "mdi:timer-sand"
+    unit_of_measurement: "s"
+    update_interval: never
+    accuracy_decimals: 0
+
+  - platform: uptime
+    name: "Uptime"
+    id: uptime_sensor
+    entity_category: diagnostic
+    filters:
+      - lambda: return x / 3600.0;
+    unit_of_measurement: "h"
+    accuracy_decimals: 1
+
+  - platform: wifi_signal
+    name: "WiFi Signal"
+    update_interval: 60s
+    entity_category: diagnostic
+
+# ============================================================================
+# SETTINGS
+# ============================================================================
+number:
+  - platform: template
+    name: "Default Watering Time"
+    id: default_watering_time
+    min_value: 1
+    max_value: 120
+    step: 1
+    optimistic: true
+    initial_value: 10
+    unit_of_measurement: "min"
+    icon: mdi:timer
+    entity_category: config
+
+text_sensor:
+  # Current zone status display
+  - platform: template
+    name: "Zone Status"
+    id: zone_status
+    icon: "mdi:sprinkler"
+
+  # Last performed zone action for audit trail
+  - platform: template
+    name: "Last Zone Action"
+    id: last_zone_action
+    icon: "mdi:history"
+
+  # WiFi information sensors
+  - platform: wifi_info
+    ip_address:
+      name: "IP Address"
+      entity_category: diagnostic
+    ssid:
+      name: "Connected SSID"
+      entity_category: diagnostic
+    mac_address:
+      name: "Mac Address"
+      entity_category: diagnostic

@@ -1,0 +1,41 @@
+# ============================================================================
+# ESP8266 PLATFORM CONFIGURATION
+# ============================================================================
+# Platform-specific substitutions for ESP8266 D1 Mini
+substitutions:
+  mqtt_broker: !secret mqtt_broker
+  mqtt_username: !secret mqtt_username
+  mqtt_password: !secret mqtt_password
+  zone_count: !secret zone_count
+  device_name: "hunter-xcore"
+  friendly_name: "Hunter X-Core Controller"
+  data_pin: "16" # GPIO16 (D0) - Hunter X-Core data pin
+
+# ============================================================================
+# ESPHOME CORE CONFIGURATION
+# ============================================================================
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  on_boot:
+    priority: 600
+    then:
+      - lambda: |-
+          ESP_LOGI("main", "=== Hunter X-Core Controller v2.0 Starting ===");
+          ESP_LOGI("main", "Board: ESP8266 D1 Mini, Pin: GPIO16 (D0)");
+          ESP_LOGI("main", "Components: Hunter X-Core Protocol, MQTT Zone Control");
+          ESP_LOGI("main", "Zone Count: %d", ${zone_count});
+
+# ============================================================================
+# ESP8266 HARDWARE CONFIGURATION
+# ============================================================================
+esp8266:
+  board: d1_mini
+  framework:
+    version: recommended
+
+# ============================================================================
+# INCLUDE COMMON CONFIGURATION
+# ============================================================================
+packages:
+  hunter_xcore_common: !include hunter-xcore-common.yaml

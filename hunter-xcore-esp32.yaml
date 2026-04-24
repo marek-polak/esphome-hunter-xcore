@@ -1,0 +1,50 @@
+# ============================================================================
+# ESP32 PLATFORM CONFIGURATION
+# ============================================================================
+# Platform-specific substitutions for ESP32
+substitutions:
+  mqtt_broker: !secret mqtt_broker
+  mqtt_username: !secret mqtt_username
+  mqtt_password: !secret mqtt_password
+  zone_count: !secret zone_count
+  device_name: "hunter-xcore"
+  friendly_name: "Hunter X-Core Controller"
+  data_pin: "18"  # GPIO18 - Hunter X-Core data pin
+
+# ============================================================================
+# ESPHOME CORE CONFIGURATION
+# ============================================================================
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  on_boot:
+    priority: 600
+    then:
+      - lambda: |-
+          ESP_LOGI("main", "=== Hunter X-Core Controller v2.0 Starting ===");
+          ESP_LOGI("main", "Board: ESP32, Pin: GPIO18");
+          ESP_LOGI("main", "Components: Hunter X-Core Protocol, MQTT Zone Control");
+          ESP_LOGI("main", "Zone Count: %d", ${zone_count});
+
+# ============================================================================
+# ESP32 HARDWARE CONFIGURATION
+# ============================================================================
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+
+# ============================================================================
+# WEB SERVER (ESP32 only)
+# ============================================================================
+web_server:
+  port: 80
+  auth:
+    username: !secret web_username
+    password: !secret web_password
+
+# ============================================================================
+# INCLUDE COMMON CONFIGURATION
+# ============================================================================
+packages:
+  hunter_xcore_common: !include hunter-xcore-common.yaml
